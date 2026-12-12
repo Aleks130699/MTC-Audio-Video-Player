@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>MTC Audio Player</title>
+<meta name="claude:search" content="Аудиоплеер с синхронизацией по MIDI Timecode (MTC). Работает как ведомый (следует за входящим MTC) и как ведущий (отправляет MTC на MIDI-выход). Загружает локальные аудио- и видеофайлы, показывает таймкод, задаёт fps и смещение старта. Похож на простой timecode-слейв/мастер для шоу и света.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#f4f4f2;--card:#fff;--tx:#1c1c1a;--mut:#6b6b66;--line:#d9d9d4;--acc:#d9480f;--ok:#2b8a3e;--tc:#111;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#161615;--card:#212120;--tx:#ececE8;--mut:#9a9a94;--line:#363633;--acc:#ff8c4a;--ok:#51cf66;--tc:#fff}}
+:root[data-theme="dark"]{--bg:#161615;--card:#212120;--tx:#ececE8;--mut:#9a9a94;--line:#363633;--acc:#ff8c4a;--ok:#51cf66;--tc:#fff}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:640px;margin:0 auto;padding:16px;display:grid;gap:12px}
+h1{font-size:17px;margin:4px 0 0;font-weight:600}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px}
+#tc{font:600 clamp(34px,11vw,60px)/1 ui-monospace,"SF Mono",Menlo,Consolas,monospace;color:var(--tc);text-align:center;letter-spacing:.02em}
+#status{text-align:center;color:var(--mut);margin-top:8px;min-height:1.4em}
+#status.ok{color:var(--ok)}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.row>*{flex:1 1 auto}
+button,select,input[type=text],input[type=number]{font:inherit;color:var(--tx);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;min-width:0}
+button{cursor:pointer}
+button:disabled{opacity:.4;cursor:default}
+button.on{background:var(--acc);border-color:var(--acc);color:#fff}
+label{display:grid;gap:4px;color:var(--mut);font-size:13px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+input[type=range]{width:100%;accent-color:var(--acc)}
+#drop{border:1px dashed var(--line);border-radius:10px;padding:14px;text-align:center;color:var(--mut);cursor:pointer}
+#drop.over{border-color:var(--acc);color:var(--acc)}
+#vid{display:none;width:100%;max-height:45vh;background:#000;border-radius:8px;margin-top:8px}
+#wave{width:100%;height:110px;display:block;margin-top:8px;border-radius:8px;background:var(--bg);cursor:pointer;touch-action:pan-y}
+.small{font-size:12px;color:var(--mut)}
+</style>
+</head>
+<body>
+<main>
+<h1>MTC Audio Player</h1>
+
+<div class="card">
+  <div id="tc">00:00:00:00</div>
+  <div id="status">Загрузите аудиофайл</div>
+</div>
+
+<div class="card">
+  <div id="drop">Перетащите аудио- или видеофайл сюда или нажмите для выбора<input id="file" type="file" accept="audio/*,video/*" hidden></div>
+  <div id="fname" class="small" style="margin-top:8px"></div>
+  <video id="vid" playsinline preload="auto"></video>
+  <canvas id="wave"></canvas>
+  <div class="row" style="margin-top:8px"><button id="zout">−</button><button id="zin">+</button><button id="zfit">Всё</button><button id="zfol" class="on">Следить</button><select id="zpos" title="Положение маркера при слежении"><option value="0.3333">Маркер: 1/3</option><option value="0.5">Маркер: центр</option></select><span id="zlvl" class="small" style="flex:0 0 auto;min-width:3em;text-align:right"></span></div>
+  <input id="seek" type="range" min="0" max="1" step="0.01" value="0" hidden>
+  <div class="row" style="margin-top:8px">
+    <button id="play">▶ Play</button>
+    <button id="pause">❚❚ Pause</button>
+    <button id="stop">■ Stop</button>
+  </div>
+</div>
+
+<div class="card">
+  <div class="row" id="modes">
+    <button data-m="off" class="on">Выкл</button>
+    <button data-m="slave">Slave (приём MTC)</button>
+    <button data-m="master">Master (отправка MTC)</button>
+  </div>
+  <div class="grid" style="margin-top:10px">
+    <label>MIDI вход<select id="in"><option value="">— нет —</option></select></label>
+    <label>MIDI выход<select id="out"><option value="">— нет —</option></select></label>
+    <label>Частота кадров<select id="fps"><option>24</option><option selected>25</option><option>30</option></select></label>
+    <label>Старт файла в таймкоде<input id="off" type="text" value="00:00:00:00"></label>
+    <label>Компенсация задержки, мс<input id="lat" type="number" value="0" step="5"></label>
+    <label>Доп. сдвиг звука, кадры (+ позже)<input id="latf" type="number" value="0" step="1"></label>
+    <label>&nbsp;<button id="midi">Подключить MIDI</button></label>
+  </div>
+  <div id="ports" class="small" style="margin-top:10px"></div>
+  <p class="small" style="margin:10px 0 0">Slave: файл стартует, когда приходит MTC, и подстраивается под него. Master: плеер сам шлёт MTC на выбранный выход. Drop-frame 29.97 не поддерживается. Нужен Chrome/Edge (Web MIDI).</p>
+</div>
+</main>
+
+<script>
+const $=id=>document.getElementById(id);
+const audio=$('vid');audio.preload='auto';audio.preservesPitch=false;audio.mozPreservesPitch=false;audio.webkitPreservesPitch=false;
+let mode='off',access=null,inp=null,out=null,fps=25,startOff=0,latency=0;
+const RATE={24:0,25:1,30:3},NOM=[24,25,30,30];
+const pad=n=>String(n).padStart(2,'0');
+const clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
+
+function splitF(tf){tf=Math.max(0,tf);const s=Math.floor(tf/fps);return{fr:tf%fps,sc:s%60,mn:Math.floor(s/60)%60,hr:Math.floor(s/3600)%24}}
+function fmtF(tf){const o=splitF(tf);return `${pad(o.hr)}:${pad(o.mn)}:${pad(o.sc)}:${pad(o.fr)}`}
+function fmt(t){return fmtF(Math.floor(t*fps+1e-6))}
+function parse(s){const m=s.trim().split(/[:;.]/).map(Number);if(m.length!==4||m.some(isNaN))return 0;return m[0]*3600+m[1]*60+m[2]+m[3]/fps}
+
+/* ---------- MIDI setup ---------- */
+async function initMidi(){
+  if(!navigator.requestMIDIAccess){setStatus('Web MIDI не поддерживается этим браузером');return}
+  try{access=await navigator.requestMIDIAccess({sysex:true})}
+  catch(e){try{access=await navigator.requestMIDIAccess()}catch(e2){setStatus('Доступ к MIDI запрещён');return}}
+  access.onstatechange=fillPorts;fillPorts();
+  $('midi').textContent='MIDI подключён';$('midi').disabled=true;
+}
+function fill(sel,ports){
+  const cur=sel.value;sel.replaceChildren();
+  const add=(v,t)=>{const o=document.createElement('option');o.value=v;o.textContent=t;sel.appendChild(o)};
+  add('','— нет —');ports.forEach(p=>add(p.id,p.name));sel.value=cur;
+}
+function fillPorts(){
+  fill($('in'),access.inputs);fill($('out'),access.outputs);bindPorts();
+  const d=m=>[...m.values()].map(p=>`${p.name} [${p.state}]`).join('; ')||'нет';
+  $('ports').textContent=`Браузер видит. Входы (${access.inputs.size}): ${d(access.inputs)}. Выходы (${access.outputs.size}): ${d(access.outputs)}.`;
+}
+function bindPorts(){
+  if(!access)return;
+  access.inputs.forEach(p=>p.onmidimessage=null);
+  inp=access.inputs.get($('in').value)||null;
+  if(inp)inp.onmidimessage=onMidi;
+  out=access.outputs.get($('out').value)||null;
+}
+$('in').onchange=bindPorts;$('out').onchange=bindPorts;$('midi').onclick=initMidi;
+
+/* ---------- Slave ---------- */
+let qf=new Array(8).fill(0),lastQF=0,slaveRun=false,lastTC=null,lastErr=0,errF=0,shiftF=0,startLat=0,playT0=0,hard=0,fadeTimer=null;
+function fade(v,ms,cb){
+  clearInterval(fadeTimer);
+  const v0=audio.volume,n=Math.max(1,Math.round(ms/5));let i=0;
+  fadeTimer=setInterval(()=>{i++;audio.volume=clamp(v0+(v-v0)*i/n,0,1);if(i>=n){clearInterval(fadeTimer);if(cb)cb()}},5);
+}
+function setFps(n){fps=n;if([...$('fps').options].some(o=>+o.value===n))$('fps').value=n}
+function onMidi(e){
+  if(mode!=='slave')return;
+  const d=e.data;
+  if(d[0]===0xF1){
+    const p=d[1]>>4;qf[p]=d[1]&15;lastQF=performance.now();
+    if(p===7){
+      const rate=(qf[7]>>1)&3;setFps(NOM[rate]);
+      const fr=qf[0]|(qf[1]<<4),sc=qf[2]|(qf[3]<<4),mn=qf[4]|(qf[5]<<4),hr=qf[6]|((qf[7]&1)<<4);
+      const t=hr*3600+mn*60+sc+(fr+2)/fps;
+      lastTC=t;slaveRun=true;chase(t,true,e.timeStamp);
+    }
+  }else if(d[0]===0xF0&&d[1]===0x7F&&d[3]===0x01&&d[4]===0x01){
+    setFps(NOM[(d[5]>>5)&3]);
+    const t=(d[5]&31)*3600+d[6]*60+d[7]+d[8]/fps;
+    lastTC=t;slaveRun=false;chase(t,false);
+  }
+}
+function lagOf(ts){const d=performance.now()-(ts||0);return ts&&d>=0&&d<=100?d/1000:0}
+function chase(t,play,ts){
+  const ft=t-startOff-shiftF/fps+latency/1000+lagOf(ts);
+  if(!(audio.duration>0))return;
+  if(ft<0||ft>audio.duration){if(!audio.paused)audio.pause();return}
+  if(!play){audio.pause();audio.currentTime=ft;return}
+  const raw=audio.currentTime-ft;errF=audio.paused?raw:errF*0.7+raw*0.3;const err=errF;lastErr=raw;
+  if(audio.paused){playT0=performance.now();audio.volume=0;audio.currentTime=ft+startLat/1000;audio.playbackRate=1;errF=0;hard=0;audio.play().then(()=>fade(1,30)).catch(()=>{audio.volume=1})}
+  else if(Math.abs(raw)>0.25&&++hard>=3){hard=0;errF=0;fade(0,10,()=>{audio.currentTime=ft+0.012;fade(1,25)})}
+  else{if(Math.abs(raw)<=0.25)hard=0;const a=Math.abs(err),r=a<0.025?1:clamp(1-err*0.4,0.985,1.015);if(audio.playbackRate!==r)audio.playbackRate=r}
+}
+setInterval(()=>{
+  if(mode==='slave'&&slaveRun&&performance.now()-lastQF>250){slaveRun=false;fade(0,25,()=>{audio.pause();audio.volume=1;audio.playbackRate=1})}
+},100);
+
+/* ---------- Master ---------- */
+let sched=null,nextT=0,qIdx=0,mf=null;
+function sendFull(){
+  if(!out)return;
+  const o=splitF(Math.floor((audio.currentTime+startOff)*fps+1e-6));
+  out.send([0xF0,0x7F,0x7F,0x01,0x01,(RATE[fps]<<5)|o.hr,o.mn,o.sc,o.fr,0xF7]);
+}
+function startMaster(){
+  if(mode!=='master'||!out||sched)return;
+  sendFull();mf=null;qIdx=0;nextT=performance.now()+20;
+  sched=setInterval(tick,10);
+}
+function stopMaster(){if(sched){clearInterval(sched);sched=null}}
+function tick(){
+  const now=performance.now(),qd=1000/(fps*4);
+  while(nextT<now+40){
+    if(qIdx===0){
+      const af=Math.floor((audio.currentTime+startOff+(nextT-now)/1000)*fps);
+      if(mf===null||Math.abs(af-mf)>2)mf=af;
+    }
+    const o=splitF(mf);
+    const v=[o.fr&15,o.fr>>4,o.sc&15,o.sc>>4,o.mn&15,o.mn>>4,o.hr&15,(o.hr>>4)|(RATE[fps]<<1)][qIdx];
+    out.send([0xF1,(qIdx<<4)|v],nextT);
+    if(++qIdx===8){qIdx=0;mf+=2}
+    nextT+=qd;
+  }
+}
+
+/* ---------- Waveform ---------- */
+const wave=$('wave'),wctx=wave.getContext('2d');
+let peaks=null,bg=null,bgP=null,wtoken=0,wdrag=false,wbuf=null,gnorm=1,follow=true,hx=null,dirty=false,view={s:0,span:0};
+function renderBg(){
+  const dpr=window.devicePixelRatio||1,w=Math.round(wave.clientWidth*dpr),h=Math.round(wave.clientHeight*dpr);
+  if(!w||!h)return;
+  wave.width=w;wave.height=h;
+  const cs=getComputedStyle(document.documentElement);peaks=wbuf?calcPeaks(w):null;
+  const mk=col=>{
+    const cv=document.createElement('canvas');cv.width=w;cv.height=h;
+    const c=cv.getContext('2d');c.fillStyle=col;
+    const mid=h/2;
+    if(peaks){
+      const N=peaks.length/2;
+      for(let x=0;x<w;x++){
+        const i=Math.min(N-1,Math.floor(x/w*N));
+        const y1=mid-peaks[i*2+1]*mid*0.95,y2=mid-peaks[i*2]*mid*0.95;
+        c.fillRect(x,y1,1,Math.max(1,y2-y1));
+      }
+    }else c.fillRect(0,mid,w,1);
+    return cv;
+  };
+  bg=mk(cs.getPropertyValue('--mut').trim());
+  bgP=mk(cs.getPropertyValue('--acc').trim());
+}
+function drawWave(){
+  if(!bg)return;followView();
+  if(dirty){dirty=false;renderBg();const z=audio.duration/vspan();$('zlvl').textContent=isFinite(z)?'×'+z.toFixed(z<10?1:0):''}
+  const w=wave.width,h=wave.height,d=audio.duration;
+  wctx.clearRect(0,0,w,h);
+  wctx.drawImage(bg,0,0);
+  if(d>0){
+    const x=Math.round((audio.currentTime-view.s)/vspan()*w);
+    const px=clamp(x,0,w);if(px>=1)wctx.drawImage(bgP,0,0,px,h,0,0,px,h);
+    wctx.fillStyle=getComputedStyle(document.documentElement).getPropertyValue('--tc').trim();
+    if(x>=0&&x<w)wctx.fillRect(Math.min(x,w-2),0,2,h);
+    drawCursor(w,h);
+  }
+}
+async function buildWave(f){
+  const tk=++wtoken;peaks=null;wbuf=null;view={s:0,span:0};setFollow(true);renderBg();
+  if(f.size>150e6)return;
+  try{
+    const ac=new (window.AudioContext||window.webkitAudioContext)();
+    const buf=await ac.decodeAudioData(await f.arrayBuffer());
+    ac.close();
+    if(tk!==wtoken)return;
+    const N=2000,len=buf.length,bs=Math.max(1,Math.floor(len/N)),st=Math.max(1,Math.floor(bs/256));
+    const p=new Float32Array(N*2),chs=[];
+    for(let c=0;c<buf.numberOfChannels;c++)chs.push(buf.getChannelData(c));
+    for(let i=0;i<N;i++){
+      let mn=0,mx=0;
+      for(const ch of chs)for(let j=i*bs,e=Math.min(len,j+bs);j<e;j+=st){const v=ch[j];if(v<mn)mn=v;if(v>mx)mx=v}
+      p[i*2]=mn;p[i*2+1]=mx;
+    }
+    let g=0;for(const v of p)g=Math.max(g,Math.abs(v));
+    gnorm=g>0?g:1;
+    wbuf=buf;dirty=true;
+  }catch(e){setStatus('Не удалось построить волновую форму, файл играет без неё')}
+}
+function wseek(e){hx=e.clientX-wave.getBoundingClientRect().left;
+  if(mode==='slave'||!(audio.duration>0))return;
+  const r=wave.getBoundingClientRect();
+  audio.currentTime=clamp(view.s+clamp((e.clientX-r.left)/r.width,0,1)*vspan(),0,audio.duration);
+}
+wave.onpointerdown=e=>{wdrag=true;wave.setPointerCapture(e.pointerId);wseek(e)};
+wave.onpointermove=e=>{if(wdrag)wseek(e);else hx=e.clientX-wave.getBoundingClientRect().left};
+wave.onpointerup=wave.onpointercancel=e=>{wdrag=false;if(e.pointerType!=='mouse')hx=null};
+wave.onpointerleave=()=>{hx=null};
+addEventListener('resize',renderBg);
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change',renderBg);
+renderBg();
+
+/* zoom, pan, cursor */
+function vspan(){
+  const d=audio.duration>0?audio.duration:(wbuf?wbuf.duration:0);
+  if(!(d>0))return 1;
+  if(!(view.span>0)||view.span>d)view.span=d;
+  return view.span;
+}
+function calcPeaks(w){
+  const sr=wbuf.sampleRate,len=wbuf.length,sp=vspan(),spp=sp*sr/w,st=Math.max(1,Math.floor(spp/96));
+  const p=new Float32Array(w*2),chs=[],kS=Math.round(view.s*sr/spp);view.s=kS*spp/sr;
+  for(let c=0;c<wbuf.numberOfChannels;c++)chs.push(wbuf.getChannelData(c));
+  for(let x=0;x<w;x++){
+    let mn=0,mx=0;
+    const a=Math.floor((kS+x)*spp),b=Math.min(len,Math.max(a+1,Math.floor((kS+x+1)*spp)));
+    for(const ch of chs)for(let j=Math.max(0,Math.ceil(a/st)*st);j<b;j+=st){const v=ch[j];if(v<mn)mn=v;if(v>mx)mx=v}
+    p[x*2]=Math.max(-1,mn/gnorm);p[x*2+1]=Math.min(1,mx/gnorm);
+  }
+  return p;
+}
+function setFollow(v){follow=v;$('zfol').classList.toggle('on',v)}
+let anchorF=1/3;
+function followView(){
+  const d=audio.duration;
+  if(!(d>0)||!follow||wdrag||audio.paused)return;
+  const sp=vspan(),t=audio.currentTime;
+  if(sp<d){const ns=clamp(t-sp*anchorF,0,d-sp);if(Math.abs(ns-view.s)>=sp/(wave.width||1)){view.s=ns;dirty=true}}
+}
+function zoom(f,a){
+  const d=audio.duration;if(!(d>0))return;
+  const sp=vspan(),ns=clamp(sp/f,Math.min(0.2,d),d),an=view.s+a*sp;
+  view.span=ns;view.s=clamp(an-a*ns,0,d-ns);
+  const t=audio.currentTime;if(t<view.s||t>view.s+ns)setFollow(false);
+  dirty=true;
+}
+function pan(dt){
+  const d=audio.duration;if(!(d>0))return;
+  view.s=clamp(view.s+dt,0,Math.max(0,d-vspan()));setFollow(false);dirty=true;
+}
+function drawCursor(w,h){
+  if(hx===null)return;
+  const k=w/wave.clientWidth,x=Math.round(hx*k),t=view.s+hx/wave.clientWidth*vspan();
+  if(t<0||t>audio.duration)return;
+  const css=getComputedStyle(document.documentElement);
+  wctx.fillStyle=css.getPropertyValue('--mut').trim();wctx.fillRect(x,0,1,h);
+  const txt=`${fmt(t+startOff)}  ${t.toFixed(2)} s`;
+  wctx.font=`${Math.round(12*k)}px ui-monospace,Menlo,Consolas,monospace`;
+  const pw=wctx.measureText(txt).width+12*k,ph=20*k,py=4*k,px=x+8*k+pw>w?x-8*k-pw:x+8*k;
+  wctx.fillStyle=css.getPropertyValue('--card').trim();wctx.fillRect(px,py,pw,ph);
+  wctx.strokeStyle=css.getPropertyValue('--line').trim();wctx.strokeRect(px,py,pw,ph);
+  wctx.fillStyle=css.getPropertyValue('--tx').trim();wctx.textBaseline='middle';wctx.fillText(txt,px+6*k,py+ph/2);
+}
+wave.addEventListener('wheel',e=>{
+  e.preventDefault();
+  const r=wave.getBoundingClientRect(),k=e.deltaMode===1?30:1;
+  if(e.shiftKey||Math.abs(e.deltaX)>Math.abs(e.deltaY))pan((e.deltaX||e.deltaY)*k/r.width*vspan());
+  else zoom(Math.exp(-e.deltaY*k*0.002),follow&&!audio.paused?anchorF:(e.clientX-r.left)/r.width);
+},{passive:false});
+const anchorPH=()=>{const f=(audio.currentTime-view.s)/vspan();return f>=0&&f<=1?f:0.5};
+$('zin').onclick=()=>zoom(2,anchorPH());
+$('zout').onclick=()=>zoom(0.5,anchorPH());
+$('zfit').onclick=()=>{view={s:0,span:0};setFollow(true);dirty=true};
+$('zfol').onclick=()=>setFollow(!follow);
+$('zpos').onchange=e=>{anchorF=+e.target.value;dirty=true};
+
+/* ---------- Audio / UI ---------- */
+audio.onplay=()=>startMaster();
+audio.onplaying=()=>{if(playT0){startLat=Math.min(400,performance.now()-playT0)*0.7+startLat*0.3;playT0=0}};
+audio.onpause=()=>{stopMaster();if(mode==='master')sendFull()};
+audio.onended=audio.onpause;
+audio.onseeked=()=>{if(mode==='master'){mf=null;qIdx=0;sendFull()}};
+audio.onloadedmetadata=()=>{$('seek').max=audio.duration;$('vid').style.display=audio.videoWidth>0?'block':'none'};
+
+function loadFile(f){
+  if(!f)return;
+  audio.src=URL.createObjectURL(f);$('fname').textContent=f.name;buildWave(f);
+  setStatus('Файл загружен');
+}
+$('drop').onclick=()=>$('file').click();
+$('file').onchange=e=>loadFile(e.target.files[0]);
+$('drop').ondragover=e=>{e.preventDefault();$('drop').classList.add('over')};
+$('drop').ondragleave=()=>$('drop').classList.remove('over');
+$('drop').ondrop=e=>{e.preventDefault();$('drop').classList.remove('over');loadFile(e.dataTransfer.files[0])};
+
+$('play').onclick=()=>audio.play().catch(()=>{});
+$('pause').onclick=()=>audio.pause();
+$('stop').onclick=()=>{audio.pause();audio.currentTime=0};
+let dragging=false;
+$('seek').oninput=e=>{dragging=true;audio.currentTime=+e.target.value};
+$('seek').onchange=()=>dragging=false;
+
+$('fps').onchange=e=>{fps=+e.target.value;startOff=parse($('off').value)};
+$('off').onchange=e=>{startOff=parse(e.target.value);e.target.value=fmt(startOff)};
+$('lat').onchange=e=>latency=+e.target.value||0;
+$('latf').onchange=e=>shiftF=+e.target.value||0;
+
+document.querySelectorAll('#modes button').forEach(b=>b.onclick=()=>{
+  mode=b.dataset.m;
+  document.querySelectorAll('#modes button').forEach(x=>x.classList.toggle('on',x===b));
+  stopMaster();slaveRun=false;audio.playbackRate=1;
+  if(mode==='slave')audio.pause();
+  $('play').disabled=$('stop').disabled=$('pause').disabled=mode==='slave';
+  if(mode==='master'&&!audio.paused)startMaster();
+});
+
+function setStatus(t,ok){const s=$('status');s.textContent=t;s.classList.toggle('ok',!!ok)}
+try{
+  const s=JSON.parse(localStorage.getItem('mtcp')||'{}');
+  if(s.fps){$('fps').value=s.fps;fps=+s.fps}
+  if(s.off){$('off').value=s.off;startOff=parse(s.off)}
+  if(s.lat){$('lat').value=s.lat;latency=+s.lat||0}
+  if(s.latf){$('latf').value=s.latf;shiftF=+s.latf||0}
+}catch(e){}
+document.addEventListener('change',()=>{try{localStorage.setItem('mtcp',JSON.stringify({fps:$('fps').value,off:$('off').value,lat:$('lat').value,latf:$('latf').value}))}catch(e){}});
+function loop(){
+  drawWave();
+  let t=audio.currentTime+startOff;
+  if(mode==='slave'&&lastTC!==null)t=lastTC;
+  $('tc').textContent=fmt(t);
+  if(!dragging)$('seek').value=audio.currentTime;
+  if(mode==='slave'){
+    if(!access)setStatus('Нажмите «Подключить MIDI»');
+    else if(!inp)setStatus('Выберите MIDI вход');
+    else if(slaveRun)setStatus(`Синхронизация · ${fps} fps · ошибка ${Math.round(lastErr*1000)} мс`,true);
+    else setStatus('Ожидание MTC…');
+  }else if(mode==='master'){
+    if(!access)setStatus('Нажмите «Подключить MIDI»');
+    else if(!out)setStatus('Выберите MIDI выход');
+    else setStatus(sched?`Отправка MTC · ${fps} fps`:'Мастер готов, нажмите Play',!!sched);
+  }
+  requestAnimationFrame(loop);
+}
+loop();
+</script>
+</body>
+</html>
