@@ -47,6 +47,7 @@ input[type=range]{width:100%;accent-color:var(--acc)}
 <div class="card">
   <div id="drop">Перетащите аудио- или видеофайл сюда или нажмите для выбора<input id="file" type="file" accept="audio/*,video/*" hidden></div>
   <div id="fname" class="small" style="margin-top:8px"></div>
+  <div id="wst" class="small"></div>
   <video id="vid" playsinline preload="auto"></video>
   <canvas id="wave"></canvas>
   <div class="row" style="margin-top:8px"><button id="zout">−</button><button id="zin">+</button><button id="zfit">Всё</button><button id="zfol" class="on">Следить</button><select id="zpos" title="Положение маркера при слежении"><option value="0.3333">Маркер: 1/3</option><option value="0.5">Маркер: центр</option></select><span id="zlvl" class="small" style="flex:0 0 auto;min-width:3em;text-align:right"></span></div>
@@ -76,11 +77,20 @@ input[type=range]{width:100%;accent-color:var(--acc)}
   <div id="ports" class="small" style="margin-top:10px"></div>
   <p class="small" style="margin:10px 0 0">Slave: файл стартует, когда приходит MTC, и подстраивается под него. Master: плеер сам шлёт MTC на выбранный выход. Drop-frame 29.97 не поддерживается. Нужен Chrome/Edge (Web MIDI).</p>
 </div>
+<details class="card"><summary class="small">Журнал (для диагностики)</summary><textarea id="log" readonly rows="8" style="width:100%;margin-top:8px;font:12px ui-monospace,Menlo,Consolas,monospace;background:var(--bg);color:var(--tx);border:1px solid var(--line);border-radius:8px;padding:8px"></textarea><button id="logcopy" style="margin-top:8px">Скопировать журнал</button></details>
 </main>
 
 <script>
 const $=id=>document.getElementById(id);
-const audio=$('vid');audio.preload='auto';audio.preservesPitch=false;audio.mozPreservesPitch=false;audio.webkitPreservesPitch=false;
+const audio=$('vid');
+const logEl=$('log');
+function log(m){logEl.value+=new Date().toLocaleTimeString()+' '+m+'\n';logEl.scrollTop=logEl.scrollHeight}
+addEventListener('error',e=>log('ERROR '+e.message+' (строка '+(e.lineno||'?')+')'));
+addEventListener('unhandledrejection',e=>{const m=e.reason&&e.reason.message||e.reason;log('REJECTION '+m);if(!$('wst').textContent)$('wst').textContent='Waveform: ошибка — '+m});
+$('logcopy').onclick=()=>{logEl.select();document.execCommand('copy')};
+audio.onerror=()=>log('MEDIA ERROR code='+(audio.error&&audio.error.code)+' '+(audio.error&&audio.error.message||''));
+log(navigator.userAgent);
+log('AudioDecoder='+!!window.AudioDecoder+' secure='+isSecureContext+' protocol='+location.protocol);audio.preload='auto';audio.preservesPitch=false;audio.mozPreservesPitch=false;audio.webkitPreservesPitch=false;
 let mode='off',access=null,inp=null,out=null,fps=25,startOff=0,latency=0;
 const RATE={24:0,25:1,30:3},NOM=[24,25,30,30];
 const pad=n=>String(n).padStart(2,'0');
@@ -188,12 +198,12 @@ function tick(){
 
 /* ---------- Waveform ---------- */
 const wave=$('wave'),wctx=wave.getContext('2d');
-let peaks=null,bg=null,bgP=null,wtoken=0,wdrag=false,wbuf=null,gnorm=1,follow=true,hx=null,dirty=false,view={s:0,span:0};
+let peaks=null,bg=null,bgP=null,wtoken=0,wdrag=false,wbuf=null,wpk=null,gnorm=1,follow=true,hx=null,dirty=false,view={s:0,span:0};
 function renderBg(){
   const dpr=window.devicePixelRatio||1,w=Math.round(wave.clientWidth*dpr),h=Math.round(wave.clientHeight*dpr);
   if(!w||!h)return;
   wave.width=w;wave.height=h;
-  const cs=getComputedStyle(document.documentElement);peaks=wbuf?calcPeaks(w):null;
+  const cs=getComputedStyle(document.documentElement);peaks=wbuf?calcPeaks(w):wpk?calcPeaksPk(w):null;
   const mk=col=>{
     const cv=document.createElement('canvas');cv.width=w;cv.height=h;
     const c=cv.getContext('2d');c.fillStyle=col;
@@ -225,11 +235,94 @@ function drawWave(){
     drawCursor(w,h);
   }
 }
-async function buildWave(f){
-  const tk=++wtoken;peaks=null;wbuf=null;view={s:0,span:0};setFollow(true);renderBg();
-  if(f.size>150e6)return;
+const MP4URL='https://cdn.jsdelivr.net/npm/mp4box@0.5.2/dist/mp4box.all.min.js';
+function loadScript(u){return new Promise((ok,no)=>{if(window.MP4Box)return ok();const s=document.createElement('script');s.src=u;s.onload=ok;s.onerror=()=>no(new Error('не загрузилась библиотека mp4box.js'));document.head.appendChild(s)})}
+function calcPeaksPk(w){
+  const sr=wpk.sr,sp=vspan(),spp=sp*sr/w,bpp=spp/wpk.spb;
+  const kS=Math.round(view.s*sr/spp);view.s=kS*spp/sr;
+  const p=new Float32Array(w*2),n=wpk.min.length,mi=wpk.min,ma=wpk.max;
+  for(let x=0;x<w;x++){
+    const a=Math.floor((kS+x)*bpp),b=Math.min(n,Math.max(a+1,Math.floor((kS+x+1)*bpp)));
+    let mn=0,mx=0;
+    for(let j=Math.max(0,a);j<b;j++){if(mi[j]<mn)mn=mi[j];if(ma[j]>mx)mx=ma[j]}
+    p[x*2]=Math.max(-1,mn/32767/gnorm);p[x*2+1]=Math.min(1,mx/32767/gnorm);
+  }
+  return p;
+}
+/* Large MP4/MOV: stream the audio track through mp4box + WebCodecs, keep only min/max buckets */
+async function buildWaveBig(f,tk){
+  const nm=f.name,note=t=>wst(t,tk);
+  let dec=null,tinfo='';
   try{
-    const ac=new (window.AudioContext||window.webkitAudioContext)();
+    note('Waveform: подготовка…');if(!window.AudioDecoder)throw new Error('в браузере нет WebCodecs (AudioDecoder)');
+    await loadScript(MP4URL);
+    const mp4=MP4Box.createFile();
+    let isFrag=false,frames=0,track=null,pk=null,err=null,fin=false,got=0,fc=0,bi=0,mnb=0,mxb=0,maxAbs=0;
+    const put=()=>{
+      if(fc>=pk.min.length){const nn=pk.min.length*2,a=new Int16Array(nn),b=new Int16Array(nn);a.set(pk.min);b.set(pk.max);pk.min=a;pk.max=b}
+      pk.min[fc]=clamp(Math.round(mnb*32767),-32767,32767);pk.max[fc]=clamp(Math.round(mxb*32767),-32767,32767);
+      fc++;maxAbs=Math.max(maxAbs,-mnb,mxb);mnb=mxb=0;bi=0;
+    };
+    const onAudio=ad=>{
+      const n=ad.numberOfFrames,ch=ad.numberOfChannels,pl=[];frames+=n;
+      for(let c=0;c<ch;c++){const a=new Float32Array(n);ad.copyTo(a,{planeIndex:c,format:'f32-planar'});pl.push(a)}
+      ad.close();
+      for(let i=0;i<n;i++){
+        for(let c=0;c<ch;c++){const v=pl[c][i];if(v<mnb)mnb=v;if(v>mxb)mxb=v}
+        if(++bi===pk.spb)put();
+      }
+    };
+    mp4.onError=e=>{err=e};
+    mp4.onReady=info=>{
+      track=info.audioTracks[0];isFrag=!!info.isFragmented;
+      if(!track){err=new Error('в файле нет звуковой дорожки');return}tinfo=' ['+track.codec+']';note('Waveform: чтение звука'+tinfo+'…');
+      const sr=track.audio.sample_rate,total=Math.max(track.duration/track.timescale||0,info.duration/info.timescale||0,audio.duration||0,60)*sr;
+      let spb=16;while(spb<256&&total/spb>6e6)spb*=2;
+      const nb=Math.ceil(total/spb)+64;
+      pk={min:new Int16Array(nb),max:new Int16Array(nb),sr,spb};
+      const cfg={codec:track.codec,sampleRate:sr,numberOfChannels:track.audio.channel_count};
+      const esds=mp4.getTrackById(track.id).mdia.minf.stbl.stsd.entries[0].esds;
+      const dcd=esds&&esds.esd&&esds.esd.findDescriptor(4),dsi=dcd&&dcd.findDescriptor(5);
+      if(dsi&&dsi.data)cfg.description=dsi.data;
+      dec=new AudioDecoder({output:onAudio,error:e=>{err=e}});
+      dec.configure(cfg);
+      mp4.setExtractionOptions(track.id,null,{nbSamples:500});
+      mp4.start();
+    };
+    mp4.onSamples=(id,u,ss)=>{
+      for(const s of ss)dec.decode(new EncodedAudioChunk({type:'key',timestamp:Math.round(1e6*s.cts/s.timescale),duration:Math.round(1e6*s.duration/s.timescale),data:s.data}));
+      got+=ss.length;mp4.releaseUsedSamples(id,got);
+      if(!isFrag&&got>=track.nb_samples)fin=true;
+    };
+    const CH=4<<20,maxIt=Math.ceil(f.size/CH)*4+50;let off=0;
+    for(let it=0;it<maxIt&&!fin;it++){
+      if(tk!==wtoken){if(dec&&dec.state!=='closed')dec.close();return}
+      if(err)throw err;
+      if(off>=f.size)break;
+      const ab=await f.slice(off,off+CH).arrayBuffer();ab.fileStart=off;
+      const nx=mp4.appendBuffer(ab);
+      while(dec&&dec.decodeQueueSize>200)await new Promise(r=>setTimeout(r,4));
+      off=(typeof nx==='number'&&nx>0&&nx!==off)?nx:off+ab.byteLength;
+      if(track)note(`Waveform: ${Math.min(99,Math.round((isFrag?off/f.size:got/track.nb_samples)*100))}%`);
+    }
+    if(err)throw err;
+    if(!dec)throw new Error('не найден moov (нетипичный или повреждённый MP4)');mp4.flush();
+    await dec.flush();
+    if(bi>0)put();
+    if(tk!==wtoken)return;
+    gnorm=maxAbs>0?maxAbs:1;wpk=pk;dirty=true;
+    log('waveform: samples='+got+' frames='+frames+' max='+maxAbs.toFixed(3)+' frag='+isFrag);
+    note(maxAbs>0?'':'Waveform: звук пустой или не декодирован (сэмплов '+got+', кадров '+frames+')');
+    dec.close();
+  }catch(e){note('Waveform: не удалось'+tinfo+' — '+(e&&e.message||e))}
+  finally{if(dec&&dec.state!=='closed')try{dec.close()}catch(e){}}
+}
+function wst(t,tk){if(tk===wtoken){$('wst').textContent=t;if(t)log(t)}}
+async function buildWave(f){
+  const tk=++wtoken;peaks=null;wbuf=null;wpk=null;view={s:0,span:0};setFollow(true);renderBg();wst('',tk);
+  if(f.size>300e6){if(/\.(mp4|m4v|mov|m4a)$/i.test(f.name))await buildWaveBig(f,tk);else wst('Waveform: для больших файлов поддерживаются только MP4/MOV со звуком AAC, у этого формата волны не будет',tk);return}
+  try{
+    wst('Waveform: декодирование…',tk);const ac=new (window.AudioContext||window.webkitAudioContext)();
     const buf=await ac.decodeAudioData(await f.arrayBuffer());
     ac.close();
     if(tk!==wtoken)return;
@@ -243,8 +336,8 @@ async function buildWave(f){
     }
     let g=0;for(const v of p)g=Math.max(g,Math.abs(v));
     gnorm=g>0?g:1;
-    wbuf=buf;dirty=true;
-  }catch(e){setStatus('Не удалось построить волновую форму, файл играет без неё')}
+    wbuf=buf;dirty=true;wst('',tk);
+  }catch(e){wst('Waveform: не удалось декодировать звук этого файла, он играет без волны',tk)}
 }
 function wseek(e){hx=e.clientX-wave.getBoundingClientRect().left;
   if(mode==='slave'||!(audio.duration>0))return;
@@ -333,7 +426,7 @@ audio.onloadedmetadata=()=>{$('seek').max=audio.duration;$('vid').style.display=
 
 function loadFile(f){
   if(!f)return;
-  audio.src=URL.createObjectURL(f);$('fname').textContent=f.name;buildWave(f);
+  log('файл: '+f.name+', '+Math.round(f.size/1048576)+' МБ, type='+(f.type||'?'));audio.src=URL.createObjectURL(f);$('fname').textContent=f.name;buildWave(f);
   setStatus('Файл загружен');
 }
 $('drop').onclick=()=>$('file').click();
